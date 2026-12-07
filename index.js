@@ -11,20 +11,13 @@ const PAGE_ACCESS_TOKEN = process.env.PAGE_ACCESS_TOKEN || "";
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || "";
 const PORT = process.env.PORT || 3000;
 
-// ==== الروابط الخاصة بالتقييم والصور المباشرة الرسمية ====
-const SNAP_POST_URL = "https://www.facebook.com/share/p/1DDcYqcPb8/";
-const SNAP_IMAGE_URL = "https://i.ibb.co/WpvGYkR8/FB-IMG-1790662787547.jpg";
-
-const CREATOR_POST_URL = "https://www.facebook.com/share/p/19YKrrgCvX/";
-const CREATOR_IMAGE_URL = "https://i.ibb.co/C5yr7RRk/FB-IMG-1790661747952.jpg";
+// وضع الصمت التام: اجعلها true عند إعادة شحن الرصيد وتشغيل البوت
+const BOT_ENABLED = false;
 
 const conversations = {};
-const userProfiles = {};
-const lastSentMessages = {}; // ذاكرة لمنع تكرار نفس الرد للعميل
 const MAX_HISTORY = 20;
 const MAX_RETRIES = 3;
 
-// ==== نظام سكوت البوت نهائياً في ملف دائم ====
 const MUTED_FILE = path.join(__dirname, "muted_users.json");
 let adminMutedUsers = new Set();
 
@@ -49,7 +42,6 @@ function isBotPaused(customerId) {
   return adminMutedUsers.has(customerId);
 }
 
-// ==== تتبع الرسائل التي بعثها البوت نفسه ====
 const botSentMids = new Map();
 
 function rememberBotMessage(mid) {
@@ -67,7 +59,6 @@ setInterval(() => {
   }
 }, 60 * 1000);
 
-// ==== حماية ضد إعادة إرسال فيسبوك لنفس الرسالة ====
 const processedIncomingMids = new Map();
 
 function alreadyProcessed(mid) {
@@ -84,91 +75,6 @@ setInterval(() => {
   }
 }, 60 * 1000);
 
-// ==== جلب اسم الزبون من فيسبوك ====
-async function getUserName(senderId) {
-  if (userProfiles[senderId]) return userProfiles[senderId];
-  try {
-    const url = `https://graph.facebook.com/v21.0/${senderId}?fields=first_name&access_token=${PAGE_ACCESS_TOKEN}`;
-    const res = await axios.get(url);
-    if (res.data && res.data.first_name) {
-      userProfiles[senderId] = res.data.first_name;
-      return res.data.first_name;
-    }
-  } catch (err) {
-    // ignore
-  }
-  return null;
-}
-
-// ==== دالة كشف نوع المنتج تلقائياً من سياق المحادثة ====
-function detectPurchasedCategory(customerId) {
-  const history = conversations[customerId] || [];
-  const fullText = history.map((m) => m.content).join(" ").toLowerCase();
-
-  const isSnap = /snap|سناب|snp|ايفون|iphone/i.test(fullText);
-  const isCreator = /canva|كانفا|gemini|جيميناي|capcut|كابكات|تصميم|مونتاج/i.test(fullText);
-
-  if (isSnap && !isCreator) return "snap";
-  if (isCreator && !isSnap) return "creator";
-
-  for (let i = history.length - 1; i >= 0; i--) {
-    const text = history[i].content.toLowerCase();
-    if (/snap|سناب|snp|ايفون|iphone/i.test(text)) return "snap";
-    if (/canva|كانفا|gemini|جيميناي|capcut|كابكات/i.test(text)) return "creator";
-  }
-
-  return "snap";
-}
-
-// ==== دالة إرسال بطاقة التقييم التفاعلية الاحترافية ====
-async function sendFeedbackTemplate(recipientId, type = "snap") {
-  const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${PAGE_ACCESS_TOKEN}`;
-  
-  const isSnap = type === "snap";
-  const postUrl = isSnap ? SNAP_POST_URL : CREATOR_POST_URL;
-  const imageUrl = isSnap ? SNAP_IMAGE_URL : CREATOR_IMAGE_URL;
-  const titleText = isSnap ? "بصحتك تفعيل Snapchat Plus! ⭐" : "بصحتك تفعيل باقة صناع المحتوى! ⭐";
-  const subtitleText = isSnap 
-    ? "رأيك يهمنا بزاف، اضغط على الزر وشاركنا تجربتك في منشور سناب شات لدعم المصداقية."
-    : "رأيك يهمنا بزاف، اضغط على الزر وشاركنا تجربتك في منشور صناع المحتوى لدعم المصداقية.";
-
-  const payload = {
-    recipient: { id: recipientId },
-    message: {
-      attachment: {
-        type: "template",
-        payload: {
-          template_type: "generic",
-          elements: [
-            {
-              title: titleText,
-              image_url: imageUrl,
-              subtitle: subtitleText,
-              buttons: [
-                {
-                  type: "web_url",
-                  url: postUrl,
-                  title: "اترك تقييمك هنا ⭐",
-                  webview_height_ratio: "full"
-                }
-              ]
-            }
-          ]
-        }
-      }
-    }
-  };
-
-  try {
-    const res = await axios.post(url, payload);
-    const mid = res.data && res.data.message_id;
-    rememberBotMessage(mid);
-  } catch (err) {
-    console.error("خطأ في إرسال البطاقة التفاعلية:", err.response?.data || err.message);
-  }
-}
-
-// ==== نظام تجميع الرسائل المتتالية (Debounce) ====
 const userBuffers = new Map();
 
 function handleUserMessageBuffered(senderId, text) {
@@ -199,29 +105,14 @@ function cleanMarkdown(text) {
     .replace(/^[\*\-]\s+/gm, "• ");
 }
 
-const SYSTEM_PROMPT = `أنت ممثل متجر "SIKI STORE" في الجزائر. أجب باختصار شديد وبالدارجة الجزائرية.
-
-الخدمات والأسعار المتاحة حصراً في المتجر (ممنوع منعاً باتاً ذكر أو بيع أي خدمة أخرى غير هذه الأربعة):
-1. سناب شات بلس: 2400 دج (12 شهر، للآيفون فقط، يتفعل في حساب الزبون الشخصي).
-2. كانفا برو: 500 دج (3 سنوات).
-3. جيميناي برو: 1000 دج (18 شهر).
-4. كابكات برو: شهر بـ 1000 دج | 6 أشهر بـ 3500 دج.
-
-قواعد صارمة جداً:
-- عندما يطلب الزبون الأسعار: اعطه قائمة الأسعار مباشرة وبكل بساطة بدون أي زيادة.
-- إذا سأل الزبون عن أي خدمة أخرى غير موجودة في القائمة أعلاه (مثل: شات جي بي تي، غروك، نتفليكس، إلخ): قل له مباشرة باختصار شديد: "ما عندناش هذي الخدمة."
-- ممنوع اختراع الأسعار نهائياً (سناب شات بلس أصبحت بـ 2400 دج).
-- ممنوع طلب كلمات السر أو إيميل الحساب من الزبون. إذا أراد إعطاءك حسابه قل له: "اصبر دوك يجي الأدمن يكمل معاك."
-- ممنوع استخدام الألقاب (لا خويا ولا أختي). تحدث بصيغة محايدة تماماً.
-- طرق الدفع: باريدي موب أو فليكسي (زائد 20%). ممنوع ذكر CCP أو فيزا.
-- إذا سأل عن الحساب أو الدفع قل: "اصبر يدخل الأدمن يفيريفي الحساب ويأكدلك بنفسه باش تفيري متهني."`;
+const SYSTEM_PROMPT = `أنت ممثل متجر "SIKI STORE" في الجزائر. أجب باختصار شديد وبالدارجة الجزائرية.`;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 app.get("/", (req, res) => {
-  res.send("SIKI STORE Bot running ✅");
+  res.send("SIKI STORE Bot running (Silent Mode) ✅");
 });
 
 app.get("/webhook", (req, res) => {
@@ -250,24 +141,12 @@ app.post("/webhook", async (req, res) => {
       if (webhookEvent.message && webhookEvent.message.is_echo) {
         const mid = webhookEvent.message.mid;
         const customerId = webhookEvent.recipient.id;
-        const rawText = webhookEvent.message.text ? webhookEvent.message.text.trim() : "";
-        const adminText = rawText.replace(/\uFE0F/g, "");
 
         if (wasSentByBot(mid)) {
           botSentMids.delete(mid);
         } else {
           adminMutedUsers.add(customerId);
           saveMutedUsers();
-          console.log("🛑 الأدمن رد يدوياً. تم إسكات البوت على العميل وحفظه في الملف:", customerId);
-
-          if (adminText === "✅✅") {
-            await sendFeedbackTemplate(customerId, "creator");
-          } else if (adminText === "✅") {
-            await sendFeedbackTemplate(customerId, "snap");
-          } else if (adminText.toLowerCase() === "#تم" || adminText.toLowerCase() === "#feedback") {
-            const detectedType = detectPurchasedCategory(customerId);
-            await sendFeedbackTemplate(customerId, detectedType);
-          }
         }
         continue;
       }
@@ -275,25 +154,22 @@ app.post("/webhook", async (req, res) => {
       const senderId = webhookEvent.sender ? webhookEvent.sender.id : null;
 
       if (senderId && webhookEvent.message) {
+        if (!BOT_ENABLED) {
+          console.log("🔇 البوت في وضع الصمت الدائم ولا يرد على الرسائل:", senderId);
+          continue;
+        }
+
         if (isBotPaused(senderId)) {
-          console.log("🔇 البوت متوقف نهائياً على العميل لتكفل الأدمن به:", senderId);
           continue;
         }
 
         const incomingMid = webhookEvent.message.mid;
         if (alreadyProcessed(incomingMid)) {
-          console.log("♻️ رسالة مكررة، تم تجاهلها:", incomingMid);
-          continue;
-        }
-
-        if (webhookEvent.message.attachments && webhookEvent.message.attachments.some(a => a.type === "image")) {
-          sendMessage(senderId, "يعطيك الصحة، اصبر شوية يدخل مسؤول الصفحة يفيريفي الوصل ويفعل لك فوراً.");
           continue;
         }
 
         if (webhookEvent.message.text) {
-          const userMessage = webhookEvent.message.text;
-          handleUserMessageBuffered(senderId, userMessage);
+          handleUserMessageBuffered(senderId, webhookEvent.message.text);
         }
       }
     }
@@ -302,57 +178,23 @@ app.post("/webhook", async (req, res) => {
   }
 });
 
-async function sendTypingIndicator(recipientId) {
-  const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${PAGE_ACCESS_TOKEN}`;
-  try {
-    await axios.post(url, {
-      recipient: { id: recipientId },
-      sender_action: "typing_on",
-    });
-  } catch (err) {
-    // ignore
-  }
-}
-
 async function handleMessageWithRetry(senderId, userMessage) {
+  if (!BOT_ENABLED) return;
   let attempt = 0;
-  let toldUserToWait = false;
-
-  await sendTypingIndicator(senderId);
 
   while (attempt < MAX_RETRIES) {
     try {
       const replyText = await askOpenRouter(senderId, userMessage);
       const cleanReply = cleanMarkdown(replyText);
-      
-      // حماية صارمة لمنع إرسال نفس الرد مرتين وراء بعض للزبون
-      if (lastSentMessages[senderId] === cleanReply) {
-        console.log("⚠️ تم منع إرسال رد مكرر للعميل:", senderId);
-        return;
-      }
-
-      lastSentMessages[senderId] = cleanReply;
       await sendMessage(senderId, cleanReply);
       return;
     } catch (err) {
       attempt++;
-      console.error(`Attempt ${attempt} failed:`, err.response?.data || err.message);
-
-      if (!toldUserToWait) {
-        await sendMessage(senderId, "دقيقة برك راني نشوفلك...");
-        toldUserToWait = true;
-      }
-
       if (attempt < MAX_RETRIES) {
         await sleep(3000 * attempt);
       }
     }
   }
-
-  await sendMessage(
-    senderId,
-    "كاين ضغط شوية دك، عاود ابعثلي ميساج بعد لحظات ونجاوبك فورا."
-  );
 }
 
 async function askOpenRouter(senderId, message) {
@@ -362,18 +204,10 @@ async function askOpenRouter(senderId, message) {
     conversations[senderId] = [];
   }
 
-  const customerName = await getUserName(senderId);
-  const promptWithContext = customerName 
-    ? `${SYSTEM_PROMPT}\n\nاسم الزبون: "${customerName}".`
-    : SYSTEM_PROMPT;
-
-  const lastMsg = conversations[senderId][conversations[senderId].length - 1];
-  if (!lastMsg || lastMsg.role !== "user" || lastMsg.content !== message) {
-    conversations[senderId].push({
-      role: "user",
-      content: message,
-    });
-  }
+  conversations[senderId].push({
+    role: "user",
+    content: message,
+  });
 
   if (conversations[senderId].length > MAX_HISTORY) {
     conversations[senderId] = conversations[senderId].slice(-MAX_HISTORY);
@@ -385,7 +219,7 @@ async function askOpenRouter(senderId, message) {
       model: "google/gemini-2.5-flash",
       temperature: 0.0,
       messages: [
-        { role: "system", content: promptWithContext },
+        { role: "system", content: SYSTEM_PROMPT },
         ...conversations[senderId],
       ],
       max_tokens: 250,
@@ -399,10 +233,7 @@ async function askOpenRouter(senderId, message) {
     }
   );
 
-  const reply =
-    response.data.choices?.[0]?.message?.content ||
-    "دقيقة برك، يدخل الأدمن ويجاوبك على كلش بالتفصيل.";
-
+  const reply = response.data.choices?.[0]?.message?.content || "";
   conversations[senderId].push({
     role: "assistant",
     content: reply,
@@ -412,6 +243,7 @@ async function askOpenRouter(senderId, message) {
 }
 
 async function sendMessage(recipientId, text) {
+  if (!BOT_ENABLED || !text) return;
   const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${PAGE_ACCESS_TOKEN}`;
 
   const response = await axios.post(url, {
@@ -423,7 +255,6 @@ async function sendMessage(recipientId, text) {
   rememberBotMessage(mid);
 }
 
-// ==== Self-ping لمنع نوم السيرفر فـ Render ====
 const SELF_URL = "https://facebook-messenger-bot-s8bp.onrender.com";
 
 setInterval(() => {
